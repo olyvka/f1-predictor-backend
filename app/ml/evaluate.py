@@ -106,7 +106,10 @@ def compare(with_: WalkForwardResult, without: WalkForwardResult, n_boot: int = 
 
 
 def walk_forward(dataset: Dataset, test_years: list[int] | None = None,
-                 log=print) -> WalkForwardResult:
+                 log=print, baseline_col: str = "quali_position") -> WalkForwardResult:
+    """baseline_col - простий baseline "фініш = порядок за цією колонкою":
+    quali_position для основної моделі, champ_position для моделі до
+    кваліфікації (див. app.ml.train.BASELINES)."""
     dm = dataset.df_model
     if test_years is None:
         # перші два сезони після MIN_YEAR потрібні як мінімальні train+val
@@ -123,7 +126,10 @@ def walk_forward(dataset: Dataset, test_years: list[int] | None = None,
         pred = _predict_two_stage_internal(dataset, bundle.dnf_clf, bundle.ranker, bundle.xgb_reg,
                                            test, bundle.best_alpha, bundle.use_dnf)
         model = per_race_metrics(pred, "expected_pos")
-        base = per_race_metrics(test.assign(quali_pred=test["quali_position"]), "quali_pred")
+        # Ранг у межах гонки, а не саме значення: позиція в чемпіонаті буває
+        # 21+ (а NaN першого етапу -> 99), і MAE рахувався б від них.
+        base_rank = test[baseline_col].fillna(99).groupby(test["raceId"]).rank(method="first")
+        base = per_race_metrics(test.assign(base_pred=base_rank), "base_pred")
         merged = model.merge(base, on=["raceId", "year"], suffixes=("_model", "_base"))
         merged["alpha"], merged["use_dnf"] = bundle.best_alpha, bundle.use_dnf
         parts.append(merged)

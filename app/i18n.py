@@ -244,6 +244,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "en": "Qualifying for this round is not available yet - the line-up and qualifying features "
               "were taken from / ignored based on the last known round; the prediction relies only on team and driver form",
     },
+    "note_pre_quali_model": {
+        "uk": "Прогноз до кваліфікації: його рахує окрема модель, навчена без даних кваліфікації, "
+              "тож він менш точний; після кваліфікації прогноз оновиться основною моделлю",
+        "en": "Pre-qualifying prediction: it comes from a separate model trained without qualifying data, "
+              "so it is less accurate; after qualifying the main model will update it",
+    },
     # --- складові оцінки сезону (driver_stats.RATING_COMPONENTS) ---
     "rating_quali_vs_teammate": {"uk": "Кваліфікація проти напарника", "en": "Qualifying vs teammate"},
     "rating_quali_vs_teammate_hint": {"uk": "частка виграних дуелей", "en": "share of duels won"},

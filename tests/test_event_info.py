@@ -157,6 +157,21 @@ def test_analysis_status_top3_and_hits(tmp_path, monkeypatch):
     assert s["hits"] == 2
 
 
+def test_analysis_status_shows_main_model_metrics_for_pre_quali_prediction(tmp_path, monkeypatch):
+    """Прогноз до кваліфікації рахує окрема модель, але лендінг описує
+    основну - статус має віддавати її метрики, а не моделі цього прогнозу."""
+    monkeypatch.setattr(analysis, "_cache_path", lambda y, r: str(tmp_path / f"{y}_{r}.json"))
+    (tmp_path / "2024_6.json").write_text(json.dumps({
+        "generated_at": "2026-10-01T10:00:00+00:00",
+        "model": {"version": analysis.MODEL_VERSION, "mode": "pre_quali",
+                  "metrics": {"top1": 0.39, "mae_test": 3.4},
+                  "post_quali_metrics": {"top1": 0.59, "mae_test": 2.9}},
+        "predictions": [],
+    }))
+    metrics = analysis.analysis_status(2024, 6)["metrics"]
+    assert metrics["top1"] == 0.59 and metrics["mae_test"] == 2.9
+
+
 def test_analysis_status_hits_none_before_race(tmp_path, monkeypatch):
     preds = [{"driver": "A", "team": "T", "predicted_position": 1, "actual_position": None, "p_dnf": 0.1}]
     _write_cache(tmp_path, monkeypatch, analysis.MODEL_VERSION, preds)

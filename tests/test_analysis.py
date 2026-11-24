@@ -14,7 +14,8 @@ import pytest
 from app import analysis
 from app.ml.dataset import get_dataset
 from app.ml.live import _resolve_driver_id
-from app.ml.train import get_model_bundle
+from app.ml.train import (POST_QUALI, PRE_QUALI, QUALI_FEATURES, get_model_bundle,
+                          get_pre_quali_bundle, pre_quali_dataset)
 
 pytestmark = pytest.mark.integration
 
@@ -74,6 +75,9 @@ def test_analyze_completed_race_from_static_dataset(dataset, bundle):
     for p in result["predictions"]:
         assert 0.0 <= p["p_dnf"] <= 1.0
 
+    # Кваліфікація відома - основна модель.
+    assert result["model"]["mode"] == POST_QUALI
+
 
 def test_analyze_race_unknown_round_raises(dataset, bundle):
     with pytest.raises(ValueError):
@@ -105,6 +109,37 @@ def test_analyze_future_race_without_quali_uses_last_known_lineup(dataset, bundl
         "p_dnf для живого прогнозу не має вироджуватись у майже-100% "
         "(регрес на fp_* leak - див. коментар у app/ml/live.py)"
     )
+
+    # Кваліфікації немає - прогноз рахує окрема модель, і в поясненнях
+    # немає фіч кваліфікації (вони порожні й моделлю не використовуються).
+    assert result["model"]["mode"] == PRE_QUALI
+    factors = {f["feature"] for p in result["predictions"] for f in p["explanation"]["factors"]}
+    assert not factors & QUALI_FEATURES
+    assert any("окрема модель" in n for n in result["data"]["notes"])
+    # Лендінг (analysis_status) і далі описує основну модель.
+    assert result["model"]["post_quali_metrics"]["top1"] == get_model_bundle(dataset).metrics["top1"]
+    status = analysis.analysis_status(2026, 22)
+    assert status["metrics"]["top1"] == get_model_bundle(dataset).metrics["top1"]
+
+
+def test_pre_quali_dataset_drops_only_quali_features(dataset):
+    pre = pre_quali_dataset(dataset)
+    assert not set(pre.features) & QUALI_FEATURES
+    assert set(dataset.features) - set(pre.features) == set(dataset.features) & QUALI_FEATURES
+    assert "driver_avg_pos_5" in pre.features and "champ_position" in pre.features
+    assert pre.categorical == dataset.categorical
+    assert not set(pre.num_features) & set(pre.categorical)
+    # Основний датасет не змінився (replace, а не мутація).
+    assert "quali_position" in dataset.features
+
+
+def test_pre_quali_bundle_is_separate_and_evaluated(dataset, bundle):
+    pre = get_pre_quali_bundle(dataset)
+    assert pre.mode == PRE_QUALI and bundle.mode == POST_QUALI
+    assert list(pre.ranker.feature_name_) == pre_quali_dataset(dataset).features
+    # Baseline свого режиму - порядок у чемпіонаті, а не кваліфікація.
+    assert "baseline_champ_spearman_mean" in pre.metrics
+    assert "baseline_quali_spearman_mean" not in pre.metrics
 
 
 def test_analysis_is_cached_between_calls(dataset, bundle):

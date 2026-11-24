@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from datetime import datetime, timezone
 
 import numpy as np
@@ -31,10 +33,15 @@ from app import explain
 from app.ml import config, live
 from app.ml.dataset import get_dataset
 from app.ml.predict import predict_two_stage
-from app.ml.train import get_model_bundle
+from app.ml.train import (POST_QUALI, PRE_QUALI, get_model_bundle, get_pre_quali_bundle,
+                          pre_quali_dataset)
 from app.i18n import canonical, get_lang, translate_cached_uk, tr
 
 MODEL_VERSION = "v2.3"  # змінюється разом з моделлю - інвалідує analysis_cache/
+# Окрема модель до кваліфікації (pre_quali) версію не міняла: прогнози
+# основної моделі ті самі, а кеш без поля model.mode (зроблений ще основною
+# моделлю на порожніх фічах кваліфікації) перераховується при першому
+# запиті - див. _has_current_fields().
 
 # Скорочені людські підписи фіч для feature_importance у відповіді
 # (підмножина FEAT_LABELS з візуалізаційного аддону скрипта).
@@ -296,7 +303,6 @@ def _fetch_actual_results(year: int, round_number: int) -> dict[str, dict]:
 
 def _compute(year: int, round_number: int) -> dict:
     dataset = get_dataset()
-    bundle = get_model_bundle(dataset)
 
     race_row = dataset.races[(dataset.races["year"] == year) & (dataset.races["round"] == round_number)]
     if race_row.empty:
@@ -320,13 +326,22 @@ def _compute(year: int, round_number: int) -> dict:
         rows, quali_available, live_notes = live.build_feature_rows(dataset, year, round_number)
         source = "live_fastf1_quali" if quali_available else "live_no_quali"
         notes.extend(live_notes)
+
+    # Модель обирається за тим, чи є кваліфікація в даних, а не за датою:
+    # кваліфікація могла пройти, але ще не завантажитись.
+    post_bundle = get_model_bundle(dataset)
+    if quali_available:
+        mode, model_ds, bundle = POST_QUALI, dataset, post_bundle
+    else:
+        mode, model_ds, bundle = PRE_QUALI, pre_quali_dataset(dataset), get_pre_quali_bundle(dataset)
+        notes.append(canonical("note_pre_quali_model"))
     display = rows[["driverId", "grid", "quali_position"]].copy()
     display["quali_estimate"] = _quali_estimate(rows)
 
-    pred = predict_two_stage(dataset, bundle, rows, alpha=bundle.best_alpha)
+    pred = predict_two_stage(model_ds, bundle, rows, alpha=bundle.best_alpha)
     pred = pred.merge(display, on="driverId", how="left")
     pred = pred.sort_values("pred_rank")
-    explanations = explain.explain_rows(dataset, bundle, rows, bundle.best_alpha)
+    explanations = explain.explain_rows(model_ds, bundle, rows, bundle.best_alpha)
 
     # Факт для порівняння - тільки коли гонка вже відбулась.
     actual_by_code: dict[str, dict] = {}
@@ -385,9 +400,15 @@ def _compute(year: int, round_number: int) -> dict:
         },
         "model": {
             "version": MODEL_VERSION,
+            # pre_quali / post_quali - яка з двох моделей рахувала прогноз;
+            # metrics - якість саме цієї моделі на тестових сезонах.
+            "mode": mode,
             "best_alpha": _native(bundle.best_alpha),
             "use_dnf": bool(bundle.use_dnf),
             "metrics": {k: _native(v) for k, v in bundle.metrics.items()},
+            # Якість основної моделі - для лендінгу (analysis_status), щоб
+            # він показував ті самі числа незалежно від стадії вікенду.
+            "post_quali_metrics": {k: _native(v) for k, v in post_bundle.metrics.items()},
         },
         "predictions": predictions,
         "feature_importance": {
@@ -399,6 +420,13 @@ def _compute(year: int, round_number: int) -> dict:
 
 
 STATUS_METRICS = ("mae_test", "top1", "podium_set", "top10_set", "spearman_mean", "dnf_auc_test")
+
+
+def _stale_pre_quali(cached: dict) -> bool:
+    """Прогноз без кваліфікації, зроблений до появи окремої моделі
+    pre_quali (основною моделлю на порожніх фічах кваліфікації)."""
+    return ("mode" not in cached.get("model", {})
+            and cached.get("data", {}).get("source") == "live_no_quali")
 
 
 def analysis_status(year: int, round_number: int) -> dict:
@@ -414,7 +442,8 @@ def analysis_status(year: int, round_number: int) -> dict:
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             cached = json.load(f)
-    if not cached or cached.get("model", {}).get("version") != MODEL_VERSION:
+    if (not cached or cached.get("model", {}).get("version") != MODEL_VERSION
+            or _stale_pre_quali(cached)):
         return {"ready": False, "generated_at": None, "top3": [], "hits": None, "metrics": None}
 
     preds = sorted(cached["predictions"], key=lambda p: p["predicted_position"])
@@ -423,8 +452,12 @@ def analysis_status(year: int, round_number: int) -> dict:
     has_actual = any(p.get("actual_position") is not None for p in preds)
     hits = (sum(1 for p in top3 if p["actual_position"] is not None and p["actual_position"] <= 3)
             if has_actual else None)
-    # Якість моделі на тестових сезонах - для лендінгу, без важкого /analysis.
-    metrics = {k: cached["model"].get("metrics", {}).get(k) for k in STATUS_METRICS}
+    # Якість основної моделі на тестових сезонах - для лендінгу, без важкого
+    # /analysis. Прогноз до кваліфікації рахує інша модель, але лендінг
+    # описує основну, тож беремо її метрики, а не моделі цього прогнозу.
+    model = cached["model"]
+    source_metrics = model.get("post_quali_metrics") or model.get("metrics", {})
+    metrics = {k: source_metrics.get(k) for k in STATUS_METRICS}
     return {"ready": True, "generated_at": cached.get("generated_at"), "top3": top3, "hits": hits,
             "metrics": metrics}
 
@@ -440,7 +473,7 @@ def analyze_race(year: int, round_number: int, refresh: bool = False) -> dict:
             cached = json.load(f)
         if cached.get("model", {}).get("version") == MODEL_VERSION:
             if _has_current_fields(cached):
-                return _localize(cached)
+                return _localize(_upgrade_pre_quali(year, round_number, path, cached) or cached)
             # Прогноз з кешу без новіших полів (пояснення, оцінка
             # кваліфікації): перераховуємо,
             # але лише якщо дані не гірші за збережені (live-джерела з часом
@@ -462,7 +495,48 @@ def analyze_race(year: int, round_number: int, refresh: bool = False) -> dict:
 
 def _has_current_fields(result: dict) -> bool:
     preds = result.get("predictions", [])
-    return any(p.get("explanation") for p in preds) and all("quali_estimate" in p for p in preds)
+    return (any(p.get("explanation") for p in preds) and all("quali_estimate" in p for p in preds)
+            and "mode" in result.get("model", {}))
+
+
+# Прогноз до кваліфікації в кеші, а кваліфікація вже мала пройти: пробуємо
+# перерахувати основною моделлю, але не частіше, ніж раз на UPGRADE_RETRY_S
+# на етап - поки дані кваліфікації не з'явились, кожна спроба ходить у FastF1.
+UPGRADE_RETRY_S = 600
+_upgrade_lock = threading.Lock()
+_last_upgrade_try: dict[tuple[int, int], float] = {}
+
+
+def _quali_should_be_done(year: int, round_number: int) -> bool:
+    races = get_dataset().races
+    row = races[(races["year"] == year) & (races["round"] == round_number)]
+    if row.empty:
+        return False
+    row = row.iloc[0]
+    quali_date = pd.to_datetime(row.get("quali_date"), errors="coerce")
+    return _determine_stage(row["date"], quali_date) != "not_started"
+
+
+def _upgrade_pre_quali(year: int, round_number: int, path: str, cached: dict) -> dict | None:
+    """Новий прогноз основною моделлю замість кешованого прогнозу до
+    кваліфікації - або None, якщо кваліфікації ще нема в даних."""
+    if cached.get("model", {}).get("mode") != PRE_QUALI:
+        return None
+    key = (year, round_number)
+    with _upgrade_lock:
+        if time.monotonic() - _last_upgrade_try.get(key, -UPGRADE_RETRY_S) < UPGRADE_RETRY_S:
+            return None
+        _last_upgrade_try[key] = time.monotonic()
+    if not _quali_should_be_done(year, round_number):
+        return None
+    try:
+        fresh = _compute(year, round_number)
+    except Exception:
+        return None
+    if fresh["model"]["mode"] != POST_QUALI:
+        return None
+    _save(path, fresh)
+    return fresh
 
 
 def _save(path: str, result: dict) -> None:

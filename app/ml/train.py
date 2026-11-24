@@ -14,6 +14,7 @@ f1_pipeline_v2.py, з відмінностями (MODEL_VERSION 2):
 якому його навчено (див. get_model_bundle())."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 import warnings
@@ -32,12 +33,46 @@ from app.ml.dataset import Dataset
 
 warnings.filterwarnings("ignore")
 
-CACHE_FILE = os.path.join(config.MODELS_DIR, "bundle.joblib")
 ALPHA_GRID = [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0]
 
 # Версія логіки тренування - кеш бандла інвалідується при її зміні так
 # само, як при зміні датасету.
 MODEL_VERSION = 2
+
+# Два режими прогнозу:
+#   post_quali - кваліфікація етапу вже відома (основна модель);
+#   pre_quali  - кваліфікації ще не було: окрема модель, навчена БЕЗ фіч,
+#                яких до кваліфікації не існує. Основна модель на таких
+#                рядках бачила б NaN там, де під час тренування завжди
+#                було значення, - walk-forward 2014-2026 показав, що тоді
+#                вона гірша за просте правило "порядок у чемпіонаті".
+POST_QUALI = "post_quali"
+PRE_QUALI = "pre_quali"
+
+CACHE_FILE = os.path.join(config.MODELS_DIR, "bundle.joblib")
+CACHE_FILES = {
+    POST_QUALI: CACHE_FILE,
+    PRE_QUALI: os.path.join(config.MODELS_DIR, "bundle_pre_quali.joblib"),
+}
+
+# Кваліфікація цього етапу і все, що з неї виведено. wx_q_rain і
+# wx_track_temp (температура з кваліфікації, якщо вона є) - теж: інакше
+# в тренуванні модель бачила б погоду сесії, якої в момент прогнозу ще нема.
+QUALI_FEATURES = frozenset({
+    "grid", "quali_position", "best_quali_sec",
+    "delta_to_pole_sec", "delta_to_pole_pct",
+    "q1_q2_delta", "q2_q3_delta", "progressed_to_q3",
+    "grid_penalty", "pr_pace_vs_grid",
+    "wx_q_rain", "wx_track_temp",
+})
+
+# Простий baseline для кожного режиму: модель має сенс, лише якщо краща
+# за нього. Після кваліфікації - "фініш = кваліфікація", до неї - "порядок
+# у чемпіонаті" (найсильніше з простих правил на walk-forward 2014-2026).
+BASELINES = {
+    POST_QUALI: ("quali", "quali_position"),
+    PRE_QUALI: ("champ", "champ_position"),
+}
 
 
 @dataclass
@@ -50,6 +85,21 @@ class ModelBundle:
     metrics: dict = field(default_factory=dict)
     dataset_fingerprint: str = ""
     model_version: int = 0
+    mode: str = POST_QUALI
+
+
+def pre_quali_dataset(dataset: Dataset) -> Dataset:
+    """Той самий датасет, але з набором фіч режиму pre_quali. Рядки ті самі
+    (у тому числі live-рядки з app/ml/live.py) - модель просто не бачить
+    колонок кваліфікації, тож і для прогнозу, і для пояснень (app/explain.py)
+    досить передати цей датасет замість основного."""
+    keep = [f for f in dataset.features if f not in QUALI_FEATURES]
+    return dataclasses.replace(dataset, features=keep,
+                               num_features=[f for f in keep if f not in dataset.categorical])
+
+
+def dataset_for_mode(dataset: Dataset, mode: str) -> Dataset:
+    return pre_quali_dataset(dataset) if mode == PRE_QUALI else dataset
 
 
 def _top_n_metrics(pred_df) -> dict:
@@ -221,7 +271,7 @@ def fit_bundle(dataset: Dataset, train, val) -> ModelBundle:
 
 
 def evaluate_bundle(dataset: Dataset, bundle: ModelBundle, test) -> dict:
-    """Метрики моделі й baseline "фініш = кваліфікація" на test."""
+    """Метрики моделі й простого baseline свого режиму (BASELINES) на test."""
     pred_test_final = _predict_two_stage_internal(dataset, bundle.dnf_clf, bundle.ranker,
                                                   bundle.xgb_reg, test, bundle.best_alpha,
                                                   bundle.use_dnf)
@@ -233,10 +283,13 @@ def evaluate_bundle(dataset: Dataset, bundle: ModelBundle, test) -> dict:
     ndcg10 = _per_race_ndcg(pred_test_final, k=10)
     ndcg5 = _per_race_ndcg(pred_test_final, k=5)
 
-    # Baseline "фініш = позиція в кваліфікації" - модель має бути помітно
-    # кращою за нього, інакше вона нічого не додає до стартової решітки.
-    baseline = test[["raceId", "driverId", "positionOrder", "quali_position"]].copy()
-    baseline["pred_rank"] = baseline.groupby("raceId")["quali_position"].rank(method="first")
+    # Baseline режиму: фініш = порядок за колонкою (кваліфікація або
+    # чемпіонат). Модель має бути помітно кращою за нього, інакше вона нічого
+    # не додає до простого правила. NaN (напр. перший етап сезону без заліку)
+    # - у хвіст поля.
+    name, col = BASELINES[bundle.mode]
+    baseline = test[["raceId", "driverId", "positionOrder", col]].copy()
+    baseline["pred_rank"] = baseline[col].fillna(99).groupby(baseline["raceId"]).rank(method="first")
     baseline_rho, _ = _per_race_spearman(baseline)
     baseline_tm = _top_n_metrics(baseline)
 
@@ -255,53 +308,70 @@ def evaluate_bundle(dataset: Dataset, bundle: ModelBundle, test) -> dict:
         "dnf_brier_test": float(brier_score_loss(y_te_dnf, p_dnf_test)),
         "dnf_rate_test": float(y_te_dnf.mean()),
         "p_dnf_mean_test": float(p_dnf_test.mean()),
-        "baseline_quali_mae_test": float(mean_absolute_error(test["positionOrder"], test["quali_position"])),
-        "baseline_quali_spearman_mean": baseline_rho,
-        "baseline_quali_top1": baseline_tm["top1"],
-        "baseline_quali_podium_set": baseline_tm["podium_set"],
+        f"baseline_{name}_mae_test": float(mean_absolute_error(test["positionOrder"], baseline["pred_rank"])),
+        f"baseline_{name}_spearman_mean": baseline_rho,
+        f"baseline_{name}_top1": baseline_tm["top1"],
+        f"baseline_{name}_podium_set": baseline_tm["podium_set"],
+        f"baseline_{name}_top10_set": baseline_tm["top10_set"],
     }
 
 
-def train_bundle(dataset: Dataset) -> ModelBundle:
-    bundle = fit_bundle(dataset, dataset.train, dataset.val)
-    bundle.metrics.update(evaluate_bundle(dataset, bundle, dataset.test))
+def train_bundle(dataset: Dataset, mode: str = POST_QUALI) -> ModelBundle:
+    """dataset - основний датасет; набір фіч режиму обирається тут."""
+    ds = dataset_for_mode(dataset, mode)
+    bundle = fit_bundle(ds, ds.train, ds.val)
+    bundle.mode = mode
+    bundle.metrics.update(evaluate_bundle(ds, bundle, ds.test))
     bundle.metrics.update({
-        "train_size": int(len(dataset.train)),
-        "val_size": int(len(dataset.val)),
-        "test_size": int(len(dataset.test)),
+        "train_size": int(len(ds.train)),
+        "val_size": int(len(ds.val)),
+        "test_size": int(len(ds.test)),
     })
     return bundle
 
 
 _lock = threading.Lock()
-_cached: ModelBundle | None = None
+_cached: dict[str, ModelBundle] = {}
 
 
-def get_model_bundle(dataset: Dataset, force_retrain: bool = False) -> ModelBundle:
-    """Лінива побудова моделей: тренуємо один раз за життя процесу, з
-    диск-кешем між рестартами, доки датасет (fingerprint) не зміниться."""
-    global _cached
+def _get_bundle(dataset: Dataset, mode: str, force_retrain: bool) -> ModelBundle:
+    """Лінива побудова моделей режиму: тренуємо один раз за життя процесу,
+    з диск-кешем між рестартами, доки датасет (fingerprint) не зміниться."""
+    cache_file = CACHE_FILES[mode]
     with _lock:
         def _fresh(b: ModelBundle) -> bool:
             return (b.dataset_fingerprint == dataset.fingerprint
-                    and getattr(b, "model_version", 0) == MODEL_VERSION)
+                    and getattr(b, "model_version", 0) == MODEL_VERSION
+                    and getattr(b, "mode", POST_QUALI) == mode)
 
-        if _cached is not None and not force_retrain and _fresh(_cached):
-            return _cached
+        cached = _cached.get(mode)
+        if cached is not None and not force_retrain and _fresh(cached):
+            return cached
 
-        if not force_retrain and os.path.exists(CACHE_FILE):
+        if not force_retrain and os.path.exists(cache_file):
             try:
-                loaded: ModelBundle = joblib.load(CACHE_FILE)
+                loaded: ModelBundle = joblib.load(cache_file)
                 if _fresh(loaded):
-                    _cached = loaded
-                    return _cached
+                    _cached[mode] = loaded
+                    return loaded
             except Exception:
                 pass
 
-        bundle = train_bundle(dataset)
+        bundle = train_bundle(dataset, mode)
         try:
-            joblib.dump(bundle, CACHE_FILE)
+            joblib.dump(bundle, cache_file)
         except Exception:
             pass
-        _cached = bundle
-        return _cached
+        _cached[mode] = bundle
+        return bundle
+
+
+def get_model_bundle(dataset: Dataset, force_retrain: bool = False) -> ModelBundle:
+    """Основна модель (кваліфікація етапу вже відома)."""
+    return _get_bundle(dataset, POST_QUALI, force_retrain)
+
+
+def get_pre_quali_bundle(dataset: Dataset, force_retrain: bool = False) -> ModelBundle:
+    """Модель до кваліфікації. dataset - основний; передбачати й пояснювати
+    треба з pre_quali_dataset(dataset)."""
+    return _get_bundle(dataset, PRE_QUALI, force_retrain)

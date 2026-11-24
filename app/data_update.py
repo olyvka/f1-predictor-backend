@@ -184,11 +184,13 @@ def _invalidate_analysis(race_ids: set[int]) -> list[str]:
 def _warm_models() -> None:
     try:
         from app.ml.dataset import get_dataset
-        from app.ml.train import get_model_bundle
+        from app.ml.train import get_model_bundle, get_pre_quali_bundle
 
         t0 = time.monotonic()
-        get_model_bundle(get_dataset())
-        log.info("Модель перенавчена на нових даних за %.0f с", time.monotonic() - t0)
+        dataset = get_dataset()
+        get_model_bundle(dataset)
+        get_pre_quali_bundle(dataset)
+        log.info("Моделі перенавчені на нових даних за %.0f с", time.monotonic() - t0)
     except Exception:
         log.exception("Не вдалось перенавчити модель після оновлення даних")
 
