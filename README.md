@@ -263,6 +263,24 @@ python scripts/evaluate.py --years 2014-2026              # після квал�
 python scripts/evaluate.py --years 2014-2026 --pre-quali  # до кваліфікації vs "порядок у чемпіонаті"
 ```
 
+### Експерименти з моделлю
+
+`scripts/experiments.py` (логіка - `app/ml/experiments.py`) відтворює всі варіанти, перевірені
+під час роботи над моделлю: зміни алгоритму (функція підсилення LambdaRank, вага ансамблю,
+early stopping, ваги сезонів), нові фічі (гоночний темп, фічі відносно поля), регуляризацію й
+бегінг, абляцію груп фіч і режим до кваліфікації. Кожен варіант - walk-forward 2014-2026 і
+парний bootstrap проти поточної моделі свого режиму та простого baseline.
+
+```bash
+python scripts/experiments.py            # усе, ~15 хв; уже пораховане не перераховується
+python scripts/experiments.py --list     # перелік варіантів
+python scripts/experiments.py --only gain_exp --force
+```
+
+Результати - `reports/experiments/` (`summary.md` - зведена таблиця, `<variant>.csv` - метрики
+на кожну гонку). `Cfg()` за замовчуванням дає ті самі прогнози, що й `fit_bundle()`
+(`tests/test_ml_experiments.py`), тож різниця у звіті - ефект саме варіанта.
+
 Датасет і моделі важкі (~20с на повному `data/*.csv`) - будуються один раз при першому
 зверненні до `/api/analysis` і кешуються на диск (`models/dataset.joblib`, `models/bundle.joblib`),
 прив'язані до fingerprint CSV-файлів (зміниш `data/*.csv` - перебудується сам). На Render
