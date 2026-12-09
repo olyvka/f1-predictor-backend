@@ -1,10 +1,21 @@
+# Render Blueprint: New -> Blueprint -> цей репозиторій. Значення з
+# sync: false Render попросить ввести під час створення (у git їх немає).
+# DATA_UPDATE_HOURS і FASTF1_CACHE_DIR задані в Dockerfile.
 services:
   - type: web
     name: f1-predictor-backend
-    env: docker
+    runtime: docker
     plan: free
+    region: frankfurt
+    healthCheckPath: /
     envVars:
+      # Адреса фронта на Vercel для CORS, напр. https://f1-predictor.vercel.app
+      # (кілька - через кому, без слеша в кінці).
       - key: FRONTEND_ORIGIN
         sync: false
-      - key: FASTF1_CACHE_DIR
-        value: /tmp/fastf1-cache
+      # Платна підписка OpenF1 для live-гонки (/ws/live). Можна лишити
+      # порожніми: тоді працює все, крім live, реплеї теж.
+      - key: OPENF1_USERNAME
+        sync: false
+      - key: OPENF1_PASSWORD
+        sync: false

@@ -1,0 +1,19 @@
+# Образ бере лише app/ і data/ (див. Dockerfile). Решта - локальні кеші,
+# venv і документи, які тільки роздувають контекст збірки.
+.git
+.venv
+venv
+.claude
+.pytest_cache
+__pycache__
+*.pyc
+.env
+cache
+models
+analysis_cache
+reports
+tests
+scripts
+*.md
+*.db
+data/kaggle_meta.json

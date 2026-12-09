@@ -32,12 +32,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# У проді краще задавати через змінну середовища FRONTEND_ORIGIN,
-# щоб не хардкодити адресу фронта в коді.
+# У проді адреса фронта - змінна середовища FRONTEND_ORIGIN, щоб не
+# хардкодити її в коді. Кілька адрес - через кому (напр. основний домен
+# Vercel і свій домен). Слеш у кінці відкидаємо: браузер шле Origin без
+# нього, і "https://x.vercel.app/" інакше тихо ламає CORS.
 origins = [
     "http://localhost:5173",
     "http://localhost:3000",
-    os.getenv("FRONTEND_ORIGIN", ""),
+    *(o.strip().rstrip("/") for o in os.getenv("FRONTEND_ORIGIN", "").split(",")),
 ]
 # Мова відповідей (?lang= / Accept-Language) - див. app/i18n.py. Додано
 # першим, тож CORS-middleware (додане пізніше) обгортає його ззовні.

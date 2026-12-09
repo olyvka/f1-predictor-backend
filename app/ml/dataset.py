@@ -123,17 +123,38 @@ def _load_csv(name: str, required: bool = True) -> pd.DataFrame | None:
     return pd.read_csv(path, na_values=["\\N", "N", ""])
 
 
+# path -> (mtime_ns, size, sha256 вмісту): вміст перечитується, лише коли
+# змінились mtime або розмір, тож _fingerprint() на кожен виклик get_dataset
+# лишається кількома os.stat.
+_content_hashes: dict[str, tuple[int, int, str]] = {}
+
+
+def _content_hash(path: str) -> str:
+    st = os.stat(path)
+    cached = _content_hashes.get(path)
+    if cached and cached[:2] == (st.st_mtime_ns, st.st_size):
+        return cached[2]
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    _content_hashes[path] = (st.st_mtime_ns, st.st_size, h.hexdigest())
+    return h.hexdigest()
+
+
 def _fingerprint() -> str:
-    """Хеш з mtime+розміру CSV, які впливають на датасет - щоб не
-    перебудовувати engineered dataset/моделі на кожен рестарт, але
-    підхопити зміну даних без ручного видалення кешу."""
+    """Хеш вмісту CSV, які впливають на датасет - щоб не перебудовувати
+    engineered dataset/моделі на кожен рестарт, але підхопити зміну даних
+    без ручного видалення кешу. Саме вміст, а не mtime: git і шари
+    Docker-образу mtime не зберігають (у шарі губляться наносекунди), і
+    моделі, натреновані під час `docker build`, на сервері вважались би
+    застарілими й тренувались би знову."""
     h = hashlib.sha256()
     h.update(f"features:v{FEATURES_VERSION}".encode())
     for name in _REQUIRED_FILES + _OPTIONAL_FILES:
         path = os.path.join(config.DATA_DIR, name)
         if os.path.exists(path):
-            st = os.stat(path)
-            h.update(f"{name}:{st.st_mtime_ns}:{st.st_size}".encode())
+            h.update(f"{name}:{_content_hash(path)}".encode())
         else:
             h.update(f"{name}:missing".encode())
     return h.hexdigest()
@@ -592,8 +613,8 @@ _cached: Dataset | None = None
 def get_dataset(force_rebuild: bool = False) -> Dataset:
     """Лінива побудова датасету: один раз за життя процесу, з диск-кешем
     (joblib) між рестартами процесу, доки не зміняться CSV у data/.
-    fingerprint (mtime+розмір CSV) перевіряється на кожен виклик - це
-    кілька os.stat, - тож після оновлення даних (app/data_update.py) датасет,
+    fingerprint (хеш вмісту CSV, перечитується лише при зміні mtime чи
+    розміру) перевіряється на кожен виклик - це кілька os.stat, - тож після оновлення даних (app/data_update.py) датасет,
     а за ним і моделі (get_model_bundle), перебудуються без рестарту."""
     global _cached
     with _lock:
