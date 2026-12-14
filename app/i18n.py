@@ -209,6 +209,15 @@ MESSAGES: dict[str, dict[str, str]] = {
     "compare_unavailable": {"uk": "Порівняння недоступне", "en": "Comparison is unavailable"},
     "weather_unavailable": {"uk": "Погода недоступна", "en": "Weather is unavailable"},
     "unavailable_with_reason": {"uk": "{what}: {error}", "en": "{what}: {error}"},
+    "chat_not_configured": {
+        "uk": "Чат-бот вимкнено: на сервері не задано GEMINI_API_KEY",
+        "en": "The chat bot is disabled: GEMINI_API_KEY is not set on the server",
+    },
+    "chat_busy": {
+        "uk": "Модель зараз перевантажена або вичерпано безкоштовний ліміт. Спробуйте за хвилину",
+        "en": "The model is overloaded or the free quota is used up. Try again in a minute",
+    },
+    "chat_failed": {"uk": "Не вдалося отримати відповідь: {error}", "en": "Could not get an answer: {error}"},
     "fallback_failed": {
         "uk": "{what}. FastF1 більше не завантажує нові сесії, а запасні джерела не мають цих даних: {error}",
         "en": "{what}. FastF1 can no longer load new sessions, and the fallback sources do not have this data: {error}",

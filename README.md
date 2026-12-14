@@ -90,12 +90,46 @@ brew install libomp
 | WS | `/ws/replay/{year}/{round}/{session}?speed=&offset=` | OpenF1 | Replay минулої сесії "як наживо" - див. нижче |
 | WS | `/ws/live` | OpenF1 (підписка) | Поточна сесія наживо - див. нижче |
 | GET | `/api/live/status` | OpenF1 | Чи є зараз live і коли найближча сесія |
+| POST | `/api/chat` | Gemini + OpenF1 + Вікіпедія | Чат-бот по гонці - див. нижче |
 
 `/api/csv/results` і `/api/csv/drivers` - **не заміна** `/api/results`/`/api/drivers`:
 менший набір полів (немає `TeamColor`/`HeadshotUrl`/`BroadcastName` - їх у CSV нема),
 підтримують лише R/Q/S (практики FP1-3 у Ergast-датасеті результатів не мають).
 `FRONTEND_REQUIREMENTS.md` описує контракт саме FastF1-ендпоінтів - на нього й
 орієнтуйся, якщо вже підключив фронт до `/api/results`.
+
+## Чат-бот по гонці
+
+`POST /api/chat?lang=uk` відповідає на питання про етап: чому був піт-стоп, чи були
+сейфті-кари й червоні прапори, за що дали штраф. Модель (Gemini) сама викликає
+інструменти з `app/chat/tools.py`:
+
+| Інструмент | Дані |
+|---|---|
+| `get_race_control` | Повідомлення race control (OpenF1, 2023+): прапори, SC/VSC, розслідування, штрафи з короткою причиною |
+| `get_pit_stops` | Піт-стопи: коло, час, шини до і після, чи був стоп під SC/VSC/червоним прапором (до 2023 - CSV без шин) |
+| `get_tyre_stints` | Стінти на шинах (OpenF1, 2023+) |
+| `get_results` | Класифікація сесії (FastF1, інакше CSV) |
+| `get_wikipedia_report` | Вступ і звіт про гонку/кваліфікацію/спринт з англійської Вікіпедії - пояснює «чому» |
+
+Запит:
+
+```json
+{"question": "Чому Хемілтон заїхав у бокс на 27-му колі?", "year": 2024, "round": 21,
+ "session": "R", "history": [{"role": "user", "text": "..."}, {"role": "assistant", "text": "..."}]}
+```
+
+Відповідь: `{"answer", "sources": [{"title", "url"}], "tools": [...], "model"}`. Помилки:
+503 - не задано `GEMINI_API_KEY` або модель перевантажена (безкоштовний тариф), 502 -
+інша помилка моделі, 422 - порожнє чи задовге (>500 символів) питання.
+
+Налаштування в `.env`: `GEMINI_API_KEY` (ключ з aistudio.google.com/apikey) і
+необов'язково `CHAT_MODELS` (моделі через кому, за замовчуванням Flash-Lite). Перевірка
+з терміналу без фронта:
+
+```bash
+.venv/bin/python scripts/chat_demo.py 2024 21 "Чи були сейфті-кари?" -v
+```
 
 ## Replay сесії через WebSocket
 

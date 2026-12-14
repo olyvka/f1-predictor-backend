@@ -19,3 +19,7 @@ services:
         sync: false
       - key: OPENF1_PASSWORD
         sync: false
+      # Чат-бот по гонках (/api/chat): ключ Gemini API з Google AI Studio.
+      # Можна лишити порожнім - тоді чат вимкнено, решта працює.
+      - key: GEMINI_API_KEY
+        sync: false

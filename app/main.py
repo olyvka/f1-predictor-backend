@@ -1,7 +1,7 @@
 import asyncio
 import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Literal, Optional
 
 from dotenv import load_dotenv
 
@@ -11,10 +11,12 @@ load_dotenv()
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
 from app import (analysis, csv_data, data_update, driver_stats, event_info, fallback, fastf1_client,  # noqa: E402
                  live_feed, live_replay, openf1_client, predictor)
-from app.i18n import LanguageMiddleware, tr  # noqa: E402
+from app.chat import agent as chat_agent, gemini  # noqa: E402
+from app.i18n import LanguageMiddleware, get_lang, tr  # noqa: E402
 
 
 @asynccontextmanager
@@ -415,6 +417,39 @@ def race_analysis(year: int, round_number: int, refresh: bool = False):
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=tr("analysis_failed", error=e))
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    year: int = Field(ge=1950, le=2100)
+    round: int = Field(ge=1, le=30)
+    session: str = Field(default="R", max_length=20)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/api/chat")
+def race_chat(req: ChatRequest):
+    """Чат-бот по гонці (app/chat): відповідає на питання про етап, який
+    відкрито на фронті (year/round/session), за даними race control,
+    піт-стопів, шин, результатів і звіту Вікіпедії. history - попередні
+    репліки розмови. Відповідь: {answer, sources: [{title, url}], tools,
+    model}. 503 - ключ не задано або модель перевантажена."""
+    if not chat_agent.configured():
+        raise HTTPException(status_code=503, detail=tr("chat_not_configured"))
+    try:
+        return chat_agent.answer(
+            req.question, req.year, req.round, req.session,
+            history=[t.model_dump() for t in req.history], lang=get_lang(),
+        )
+    except gemini.LLMBusy:
+        raise HTTPException(status_code=503, detail=tr("chat_busy"))
+    except gemini.LLMError as e:
+        raise HTTPException(status_code=502, detail=tr("chat_failed", error=e))
 
 
 @app.websocket("/ws/replay/{year}/{round_number}/{session}")
